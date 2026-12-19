@@ -271,23 +271,29 @@ fun TrackOptionsBottomSheet(
             /* A failed download shows its concrete reason instead of reverting to
                a neutral "Download Offline" label; tapping it opens the quality
                picker again so a retry is one gesture away. */
+            val currentDownloadError = downloadError
+            val currentActiveProgress = activeProgress
+
             TrackOptionItem(
                 icon = when {
-                    downloadError != null -> Icons.Outlined.ErrorOutline
+                    currentDownloadError != null -> Icons.Outlined.ErrorOutline
                     isOffline -> Icons.Default.DownloadDone
                     else -> Icons.Outlined.Download
                 },
                 title = when {
-                    downloadError != null -> stringResource(
+                    currentDownloadError != null -> stringResource(
                         R.string.player_download_failed_short,
-                        downloadError
+                        currentDownloadError
                     )
-                    activeProgress != null -> stringResource(R.string.player_downloading_percent, (activeProgress * 100).toInt())
+                    currentActiveProgress != null -> stringResource(
+                        R.string.player_downloading_percent,
+                        (currentActiveProgress * 100).toInt()
+                    )
                     isOffline -> stringResource(R.string.player_remove_offline)
                     else -> stringResource(R.string.player_download_offline)
                 },
                 iconTint = when {
-                    downloadError != null -> colors.error
+                    currentDownloadError != null -> colors.error
                     isOffline -> colors.accent
                     else -> colors.textPrimary
                 },
@@ -295,12 +301,12 @@ fun TrackOptionsBottomSheet(
                     if (isOffline) {
                         viewModel.deleteOfflineTrack(track.id)
                         onDismiss()
-                    } else if (activeProgress == null) {
+                    } else if (currentActiveProgress == null) {
                         showDownloadQualityDialog = true
                     }
                 }
             )
-            if (downloadError != null) {
+            if (currentDownloadError != null) {
                 Text(
                     text = stringResource(R.string.player_download_failed_hint),
                     style = Typography.bodySmall.copy(fontSize = 12.sp),
