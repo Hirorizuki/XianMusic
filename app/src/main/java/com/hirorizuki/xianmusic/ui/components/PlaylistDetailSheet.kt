@@ -1,0 +1,563 @@
+package com.hirorizuki.xianmusic.ui.components
+
+import android.content.Context
+import android.content.Intent
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Shuffle
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.LibraryAdd
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.res.stringResource
+import com.hirorizuki.xianmusic.R
+import com.hirorizuki.xianmusic.data.model.PlaylistBrowseDetails
+import com.hirorizuki.xianmusic.data.model.ArtworkUrls
+import com.hirorizuki.xianmusic.data.model.Track
+import com.hirorizuki.xianmusic.data.offline.OfflineMusicManager
+import com.hirorizuki.xianmusic.ui.theme.KuroAppTheme
+import com.hirorizuki.xianmusic.ui.theme.PureBlack
+import com.hirorizuki.xianmusic.ui.theme.PureWhite
+import com.hirorizuki.xianmusic.ui.theme.Typography
+import com.hirorizuki.xianmusic.ui.theme.ArtworkBucket
+import com.hirorizuki.xianmusic.ui.theme.artworkUrl
+import com.hirorizuki.xianmusic.ui.theme.dominantGradientBackground
+import com.hirorizuki.xianmusic.ui.theme.rememberDynamicDominantColor
+import com.hirorizuki.xianmusic.viewmodel.MusicViewModel
+
+/* Share text/URL are built only from validated ids and sanitized text
+   (ShareTextSanitizer, run-3 #25): a remote title or id must not inject
+   extra links or query parameters into the message sent under the
+   user's identity. */
+private fun playlistShareUrl(details: PlaylistBrowseDetails): String? =
+    canonicalPlaylistShareUrl(details.playlistId)
+        ?: details.browseId?.takeIf { it.startsWith("VL") }
+            ?.let { canonicalPlaylistShareUrl(it) }
+        ?: canonicalVideoShareUrl(details.tracks.firstOrNull()?.id)
+
+private fun sharePlaylist(context: Context, details: PlaylistBrowseDetails) {
+    val shareUrl = playlistShareUrl(details) ?: return
+    val safeTitle = sanitizeShareText(details.title, maxLength = 100, fallback = "Playlist")
+    runCatching {
+        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+            putExtra(Intent.EXTRA_TEXT, "$safeTitle - $shareUrl")
+            type = "text/plain"
+        }
+        val chooser = Intent.createChooser(sendIntent, safeTitle).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(chooser)
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun PlaylistDetailSheet(
+    details: PlaylistBrowseDetails,
+    isLoading: Boolean,
+    currentTrackId: String?,
+    viewModel: MusicViewModel,
+    onDismiss: () -> Unit,
+    onTrackMoreClick: (Track) -> Unit
+) {
+    val colors = KuroAppTheme.colors
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+    /* Keyed by a stable identity, not the display title: two different mixes can
+       share a title and would otherwise inherit each other's saved/downloaded
+       check state. */
+    val detailsKey = details.browseId ?: details.playlistId ?: details.title
+    var isSavedToLibrary by remember(detailsKey) { mutableStateOf(false) }
+    var isBatchDownloading by remember(detailsKey) { mutableStateOf(false) }
+    val downloadProgressState = viewModel.downloadProgress.collectAsState()
+    val downloadErrorsState = viewModel.downloadErrors.collectAsState()
+
+    BackHandler {
+        onDismiss()
+    }
+
+    /* Playlist hero artwork is remote-supplied like track thumbnails.
+       Bucket LARGE untuk hero 196dp; URL mentah dari server bisa jauh
+       lebih besar dari itu (audit efisiensi #17). */
+    val heroThumb = remember(
+        details.thumbnailUrl,
+        details.tracks.firstOrNull()?.thumbnailUrl
+    ) {
+        ArtworkUrls.sanitizedArtworkUrl(details.thumbnailUrl)
+            .artworkUrl(ArtworkBucket.LARGE)
+            ?: details.tracks.firstOrNull()?.artworkUrl(ArtworkBucket.LARGE).orEmpty()
+    }
+    /* The batch check mark is tied to live progress: it clears as soon as none
+       of the queued tracks (nor any rejected one) are still pending, so a stuck
+       tick can never outlive the download it represents. */
+    LaunchedEffect(detailsKey, isBatchDownloading) {
+        if (isBatchDownloading) {
+            val watchedIds = details.tracks.take(25).map { it.id }
+            snapshotFlow {
+                val progress = downloadProgressState.value
+                val errors = downloadErrorsState.value
+                watchedIds.none { id -> progress.containsKey(id) || errors.containsKey(id) }
+            }.collect { allSettled ->
+                if (allSettled) isBatchDownloading = false
+            }
+        }
+    }
+    /* State warna dominan hanya dibaca di leaf background (fase draw),
+       bukan di composition sheet (audit efisiensi #2). */
+    val dominantState = rememberDynamicDominantColor(heroThumb, colors.card)
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.background)
+            .dominantGradientBackground(dominantState) { dominant ->
+                val topGlow = androidx.compose.ui.graphics.lerp(
+                    colors.background,
+                    dominant,
+                    if (colors.isDark) 0.34f else 0.16f
+                )
+                Brush.verticalGradient(
+                    0.0f to topGlow,
+                    0.38f to colors.background,
+                    1.0f to colors.background
+                )
+            }
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.ArrowBack,
+                        contentDescription = "Back",
+                        tint = colors.textPrimary,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+
+                Text(
+                    text = details.title,
+                    style = Typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 8.dp)
+                )
+
+                IconButton(
+                    onClick = { sharePlaylist(context, details) },
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Share,
+                        contentDescription = "Share",
+                        tint = colors.textPrimary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(bottom = 140.dp)
+            ) {
+                item(key = "playlist_detail_hero", contentType = "hero") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(196.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(colors.card)
+                                .border(1.dp, colors.border.copy(alpha = 0.5f), RoundedCornerShape(16.dp)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (heroThumb.isNotBlank()) {
+                                AsyncImage(
+                                    model = heroThumb,
+                                    contentDescription = details.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(16.dp))
+
+                        Text(
+                            text = details.title,
+                            style = Typography.headlineMedium,
+                            color = colors.textPrimary,
+                            textAlign = TextAlign.Center,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+
+                        Spacer(modifier = Modifier.height(6.dp))
+
+                        val metaText = buildString {
+                            if (details.subtitle.isNotBlank()) {
+                                append(details.subtitle)
+                            }
+                            if (details.tracks.isNotEmpty()) {
+                                if (isNotEmpty()) append(" • ")
+                                append(stringResource(R.string.common_song_count, details.tracks.size))
+                            }
+                        }
+                        if (metaText.isNotBlank()) {
+                            Text(
+                                text = metaText,
+                                style = Typography.bodySmall.copy(fontSize = 12.sp),
+                                color = colors.textMuted,
+                                textAlign = TextAlign.Center,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        if (details.description.isNotBlank()) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = details.description,
+                                style = Typography.bodySmall.copy(fontSize = 12.sp),
+                                color = colors.textSecondary,
+                                textAlign = TextAlign.Center,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(18.dp))
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .alpha(if (details.tracks.isEmpty()) 0.4f else 1f),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.card)
+                                    .border(1.dp, colors.border, CircleShape)
+                                    .clickable(enabled = details.tracks.isNotEmpty()) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        isBatchDownloading = true
+                                        /* Batch entry point, not 25 single
+                                           downloads: OfflineMusicManager gates
+                                           resolve + transfer behind a
+                                           Semaphore(2) so the batch does not
+                                           compete with playback (efficiency
+                                           audit #6). Queued tracks keep their
+                                           progress entry, which the batch
+                                           check above watches. */
+                                        OfflineMusicManager.getInstance(context)
+                                            .downloadTracks(details.tracks.take(25))
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = if (isBatchDownloading) Icons.Default.Check else Icons.Outlined.Download,
+                                    contentDescription = "Download Mix",
+                                    tint = colors.textPrimary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isSavedToLibrary) colors.accent else colors.card)
+                                    .border(1.dp, colors.border, CircleShape)
+                                    .clickable(enabled = details.tracks.isNotEmpty() && !isSavedToLibrary) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        viewModel.saveBrowseDetailsAsPlaylist(details)
+                                        isSavedToLibrary = true
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = if (isSavedToLibrary) Icons.Default.Check else Icons.Outlined.LibraryAdd,
+                                    contentDescription = "Save to Library",
+                                    tint = if (isSavedToLibrary) colors.background else colors.textPrimary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .size(64.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.accent)
+                                    .clickable(enabled = details.tracks.isNotEmpty()) {
+                                        if (details.tracks.isNotEmpty()) {
+                                            val playable = details.tracks.filter { !it.isCollection && !it.isArtistProfile }
+                                            val listToPlay = playable.ifEmpty { details.tracks }
+                                            viewModel.playTrack(listToPlay.first(), listToPlay)
+                                        }
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.PlayArrow,
+                                    contentDescription = "Play",
+                                    tint = colors.background,
+                                    modifier = Modifier.size(34.dp)
+                                )
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.card)
+                                    .border(1.dp, colors.border, CircleShape)
+                                    .clickable(enabled = details.tracks.isNotEmpty()) {
+                                        val playable = details.tracks.filter { !it.isCollection && !it.isArtistProfile }
+                                        val listToShuffle = playable.ifEmpty { details.tracks }
+                                        if (listToShuffle.isNotEmpty()) {
+                                            val shuffled = listToShuffle.shuffled()
+                                            viewModel.playTrack(shuffled.first(), shuffled)
+                                        }
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Shuffle,
+                                    contentDescription = "Shuffle",
+                                    tint = colors.textPrimary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.card)
+                                    .border(1.dp, colors.border, CircleShape)
+                                    .clickable { sharePlaylist(context, details) },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Share,
+                                    contentDescription = "Share",
+                                    tint = colors.textPrimary,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(14.dp))
+                    }
+                }
+
+                if (isLoading && details.tracks.isEmpty()) {
+                    item(key = "playlist_detail_loading", contentType = "loading") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 48.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator(
+                                color = colors.textPrimary,
+                                strokeWidth = 2.5.dp,
+                                modifier = Modifier.size(32.dp)
+                            )
+                        }
+                    }
+                } else if (details.tracks.isEmpty()) {
+                    item(key = "playlist_detail_empty", contentType = "empty") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 48.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "No tracks found in this mix.",
+                                style = Typography.bodyMedium,
+                                color = colors.textMuted
+                            )
+                        }
+                    }
+                } else {
+                    itemsIndexed(details.tracks, key = { idx, t -> "${idx}_${t.id}" }, contentType = { _, _ -> "track" }) { _, track ->
+                        val isPlaying = currentTrackId == track.id
+                        val artworkRequest = remember(track.thumbnailUrl) {
+                            track.artworkUrl(ArtworkBucket.SMALL)
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .combinedClickable(
+                                    onClick = {
+                                        if (track.isCollection || track.isArtistProfile) {
+                                            viewModel.openBrowseItemDetails(track)
+                                        } else {
+                                            val playable = details.tracks.filter { !it.isCollection && !it.isArtistProfile }
+                                            viewModel.playTrack(track, playable.ifEmpty { listOf(track) })
+                                        }
+                                    },
+                                    onLongClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        onTrackMoreClick(track)
+                                    }
+                                )
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(colors.card),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                AsyncImage(
+                                    model = artworkRequest,
+                                    contentDescription = track.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                                if (isPlaying) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .background(PureBlack.copy(alpha = 0.55f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            painter = painterResource(R.drawable.ic_kuro_play),
+                                            contentDescription = "Playing",
+                                            tint = PureWhite,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.width(12.dp))
+
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = track.title,
+                                    style = Typography.titleSmall.copy(
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    ),
+                                    color = if (isPlaying) colors.accent else colors.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                val sub = if (track.durationSeconds > 0) {
+                                    "${track.artist} • ${track.formattedDuration}"
+                                } else {
+                                    track.artist
+                                }
+                                Text(
+                                    text = sub,
+                                    style = Typography.bodySmall.copy(fontSize = 12.sp),
+                                    color = colors.textMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            IconButton(
+                                onClick = { onTrackMoreClick(track) },
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.MoreVert,
+                                    contentDescription = "Options",
+                                    tint = colors.textMuted,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

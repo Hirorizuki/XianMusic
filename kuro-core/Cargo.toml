@@ -1,0 +1,18 @@
+[package]
+name = "kuro-core"
+version = "0.1.0"
+edition = "2021"
+authors = ["hirorizuki"]
+description = "High-performance native core engine for XianMusic Music Player"
+
+[lib]
+name = "kuro_core"
+crate-type = ["cdylib"]
+
+[dependencies]
+jni = "0.21"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+# NOTE: [profile.*] must live in the workspace root Cargo.toml; profiles in
+# member manifests are ignored by Cargo. See /Cargo.toml.

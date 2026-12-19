@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- Verified update APKs are staged in app-private storage
+         (filesDir/updates) before any install intent is built, so the
+         file a pending install notification points at cannot be swapped
+         by another app. Run-3 #49: the legacy external-files-path entry
+         is removed, so a stale install notification from an older
+         version can no longer resolve an APK in externally writable
+         storage; the user simply re-checks for the update. -->
+    <files-path
+        name="internal_updates"
+        path="updates/" />
+</paths>
